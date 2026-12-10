@@ -348,7 +348,8 @@ class SyncService {
     if (!await _hasColumn(db, table, 'synced_at')) return;
     final rows = await db.query(
       table,
-      where: 'synced_at IS NULL AND (user_id = ? OR user_id IS NULL)',
+      where: 'synced_at IS NULL AND (user_id = ? OR user_id IS NULL)'
+          '${_orphanFilter(table)}',
       whereArgs: [uid],
     );
     if (rows.isEmpty) return;
@@ -379,7 +380,7 @@ class SyncService {
     if (!await _hasColumn(db, table, 'user_id')) return;
     final rows = await db.query(
       table,
-      where: 'user_id = ? OR user_id IS NULL',
+      where: '(user_id = ? OR user_id IS NULL)${_orphanFilter(table)}',
       whereArgs: [uid],
     );
     if (rows.isEmpty) return;
@@ -489,6 +490,28 @@ class SyncService {
   static const _localOnlyDefaults = <String, Map<String, Object>>{
     'meal_plans': {'title': ''},
   };
+
+  /// Tablas hijas cuyo padre tiene que existir para poder subirlas:
+  /// tabla → (columna FK, tabla padre).
+  ///
+  /// Antes de c4487bf SQLite no aplicaba las foreign keys, así que
+  /// `deleteMealPlan` borraba el plan pero dejaba sus ítems huérfanos en
+  /// local. En Supabase el plan ya no existe y, como el upsert va en un solo
+  /// lote, un único huérfano hacía fallar la tabla entera con 23503
+  /// (meal_plan_items_meal_plan_id_fkey). Las filas huérfanas no se borran
+  /// (la app no las muestra); solo se dejan fuera de la subida.
+  static const _requiredParents = <String, (String, String)>{
+    'meal_plan_items': ('meal_plan_id', 'meal_plans'),
+  };
+
+  /// Condición extra para el WHERE de la subida que excluye las filas
+  /// huérfanas de [table], o '' si la tabla no está en [_requiredParents].
+  String _orphanFilter(String table) {
+    final parent = _requiredParents[table];
+    if (parent == null) return '';
+    final (fk, parentTable) = parent;
+    return ' AND $fk IN (SELECT id FROM $parentTable)';
+  }
 
   Map<String, dynamic> _prepareForSupabase(
       Map<String, dynamic> row, String uid, String table) {
