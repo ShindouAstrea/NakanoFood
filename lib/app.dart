@@ -7,7 +7,7 @@ import 'core/services/sync_service.dart';
 import 'core/theme/app_theme.dart';
 import 'core/theme/theme_provider.dart';
 import 'features/auth/screens/login_screen.dart';
-import 'features/meal_planning/providers/notification_service.dart';
+import 'features/meal_planning/providers/meal_planning_provider.dart';
 import 'features/pantry/screens/pantry_screen.dart';
 import 'features/recipes/screens/recipes_screen.dart';
 import 'features/meal_planning/screens/meal_planning_screen.dart';
@@ -155,9 +155,9 @@ class _MainNavigationState extends ConsumerState<MainNavigation>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    NotificationService.initialize().catchError((e) {
-      debugPrint('[Notifications] init error: $e');
-    });
+    // Inicializa el plugin y deja programados los avisos de las comidas
+    // futuras (también las que se crearon antes de activar el aviso).
+    rescheduleMealNotifications();
     // Al abrir la app se trae lo guardado desde otro dispositivo o directo en
     // la BD. Tras el primer frame: el sync cambia providers y eso no se puede
     // hacer mientras se construye el árbol.
@@ -190,6 +190,11 @@ class _MainNavigationState extends ConsumerState<MainNavigation>
 
   @override
   Widget build(BuildContext context) {
+    // Lo que trae el sync (comidas de otro dispositivo, cambios de categoría)
+    // también necesita su aviso.
+    ref.listen(syncCompletionCountProvider,
+        (_, __) => rescheduleMealNotifications());
+
     return Scaffold(
       body: IndexedStack(
         index: _currentIndex,

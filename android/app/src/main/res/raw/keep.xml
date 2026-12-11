@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- El build release (shrinkResources, activado por Flutter) borra los
+     recursos que no ve referenciados. El ícono de notificación solo se nombra
+     desde Dart (NotificationService), así que hay que conservarlo a mano: sin
+     él no se programa ningún aviso. -->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/ic_stat_notification" />
