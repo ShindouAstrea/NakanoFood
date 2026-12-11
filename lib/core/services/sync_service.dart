@@ -172,6 +172,38 @@ class SyncService {
     }
   }
 
+  /// Tiempo mínimo entre dos descargas automáticas (al abrir la app o volver
+  /// a ella). La descarga baja todas las tablas completas.
+  static const _autoSyncInterval = Duration(minutes: 5);
+
+  // Estáticos a propósito: el provider crea un SyncService nuevo cada vez que
+  // cambia el usuario, y estos tienen que valer para toda la app.
+  static DateTime? _lastDownloadAt;
+  static bool _downloadRunning = false;
+  static bool _autoSyncRunning = false;
+
+  /// Sube lo pendiente y después trae lo que haya en el servidor: lo guardado
+  /// desde otro dispositivo o directo en la BD. Se llama al abrir la app y al
+  /// volver a ella. No hace nada si ya hubo una descarga hace menos de
+  /// [_autoSyncInterval] o si hay una en curso (p. ej. la del inicio de sesión).
+  Future<void> autoSync() async {
+    if (userId == null || !SupabaseConfig.isConfigured) return;
+    if (_autoSyncRunning || _downloadRunning) return;
+    final last = _lastDownloadAt;
+    if (last != null && DateTime.now().difference(last) < _autoSyncInterval) {
+      return;
+    }
+    _autoSyncRunning = true;
+    try {
+      // Primero se sube: la descarga actualiza las filas locales con la
+      // versión del servidor.
+      await _runSync();
+      await fullDownload();
+    } finally {
+      _autoSyncRunning = false;
+    }
+  }
+
   /// Full download: pull all Supabase rows into local DB (used on new device).
   ///
   /// Devuelve `true` solo si todas las tablas se descargaron completas.
@@ -186,6 +218,7 @@ class SyncService {
       return false;
     }
     ref.read(syncStatusProvider.notifier).state = SyncStatus.syncing;
+    _downloadRunning = true;
     try {
       final db = await DatabaseHelper.instance.database;
       // Mismo aislamiento que en la subida: una tabla problemática no puede
@@ -213,6 +246,10 @@ class SyncService {
       ref.read(syncStatusProvider.notifier).state = SyncStatus.error;
       return false;
     } finally {
+      _downloadRunning = false;
+      // Se anota aunque haya fallado: así una tabla que falla siempre no
+      // provoca una descarga completa cada vez que se vuelve a la app.
+      _lastDownloadAt = DateTime.now();
       ref.read(initialSyncProvider.notifier).state = false;
     }
   }
@@ -442,6 +479,16 @@ class SyncService {
       }
     }
 
+    await applyRemoteRows(db, table, rows);
+  }
+
+  /// Guarda en SQLite las filas de [table] que bajaron de Supabase.
+  ///
+  /// Lanza [StateError] si alguna no se pudo guardar (las demás quedan
+  /// guardadas igual), para que la tabla cuente como fallida.
+  @visibleForTesting
+  static Future<void> applyRemoteRows(
+      Database db, String table, List<dynamic> rows) async {
     final now = DateTime.now().toIso8601String();
     // Solo las columnas legacy que de verdad existen en ESTA base. Una BD
     // creada desde la v5 ya no tiene meal_plans.title: inyectarlo hacía
@@ -453,6 +500,11 @@ class SyncService {
         defaults[entry.key] = entry.value;
       }
     }
+    // Una fila local con synced_at NULL tiene cambios que todavía no subieron
+    // (p. ej. porque falló la subida de esa tabla). Pisarla con la versión del
+    // servidor los perdería, así que se deja como está y la próxima subida la
+    // manda. Importa más desde que la descarga corre sola al abrir la app.
+    final hasSyncedAt = await _hasColumn(db, table, 'synced_at');
     var failed = 0;
     Object? firstError;
     for (final row in rows) {
@@ -471,11 +523,19 @@ class SyncService {
         final updated = await db.update(
           table,
           map,
-          where: 'id = ?',
+          where: hasSyncedAt ? 'id = ? AND synced_at IS NOT NULL' : 'id = ?',
           whereArgs: [map['id']],
         );
         if (updated == 0) {
-          await db.insert(table, map);
+          final existing = await db.query(
+            table,
+            columns: ['id'],
+            where: 'id = ?',
+            whereArgs: [map['id']],
+            limit: 1,
+          );
+          // Si existe, es una fila con cambios locales pendientes: se respeta.
+          if (existing.isEmpty) await db.insert(table, map);
         }
       } catch (e) {
         failed++;
@@ -550,7 +610,8 @@ class SyncService {
     return map;
   }
 
-  Future<bool> _hasColumn(Database db, String table, String column) async {
+  static Future<bool> _hasColumn(
+      Database db, String table, String column) async {
     try {
       final info = await db.rawQuery('PRAGMA table_info($table)');
       return info.any((col) => col['name'] == column);

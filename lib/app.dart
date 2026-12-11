@@ -62,7 +62,9 @@ class _AuthGateState extends ConsumerState<_AuthGate> {
     if (!SupabaseConfig.isConfigured) return const MainNavigation();
 
     // Dispara fullDownload al iniciar sesión (email o Google) en cualquier dispositivo.
-    // Se filtra solo el evento signedIn para no re-descargar en cada reinicio de app.
+    // Solo el evento signedIn: esta es la sincronización bloqueante del login.
+    // Al abrir la app o volver a ella la descarga la hace MainNavigation
+    // (SyncService.autoSync), sin pantalla de carga.
     ref.listen(authStateProvider, (_, next) {
       next.whenData((authState) {
         if (authState.event == AuthChangeEvent.signedIn) {
@@ -145,15 +147,38 @@ class MainNavigation extends ConsumerStatefulWidget {
   ConsumerState<MainNavigation> createState() => _MainNavigationState();
 }
 
-class _MainNavigationState extends ConsumerState<MainNavigation> {
+class _MainNavigationState extends ConsumerState<MainNavigation>
+    with WidgetsBindingObserver {
   int _currentIndex = 0;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     NotificationService.initialize().catchError((e) {
       debugPrint('[Notifications] init error: $e');
     });
+    // Al abrir la app se trae lo guardado desde otro dispositivo o directo en
+    // la BD. Tras el primer frame: el sync cambia providers y eso no se puede
+    // hacer mientras se construye el árbol.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _autoSync());
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _autoSync();
+  }
+
+  /// No bloquea la pantalla; SyncService decide si toca (máx. 1 cada 5 min).
+  void _autoSync() {
+    if (!mounted) return;
+    ref.read(syncServiceProvider).autoSync();
   }
 
   final List<Widget> _screens = const [
