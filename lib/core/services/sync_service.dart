@@ -173,15 +173,17 @@ class SyncService {
   }
 
   /// Full download: pull all Supabase rows into local DB (used on new device).
-  Future<void> fullDownload() async {
+  ///
+  /// Devuelve `true` solo si todas las tablas se descargaron completas.
+  Future<bool> fullDownload() async {
     if (userId == null || !SupabaseConfig.isConfigured) {
       ref.read(initialSyncProvider.notifier).state = false;
-      return;
+      return false;
     }
     final online = await _isOnline();
     if (!online) {
       ref.read(initialSyncProvider.notifier).state = false;
-      return;
+      return false;
     }
     ref.read(syncStatusProvider.notifier).state = SyncStatus.syncing;
     try {
@@ -205,9 +207,11 @@ class SyncService {
       ref.read(syncStatusProvider.notifier).state =
           failedTables.isEmpty ? SyncStatus.idle : SyncStatus.error;
       ref.read(syncCompletionCountProvider.notifier).update((v) => v + 1);
+      return failedTables.isEmpty;
     } catch (e, st) {
       debugPrint('[SyncService] fullDownload error: $e\n$st');
       ref.read(syncStatusProvider.notifier).state = SyncStatus.error;
+      return false;
     } finally {
       ref.read(initialSyncProvider.notifier).state = false;
     }
@@ -439,7 +443,18 @@ class SyncService {
     }
 
     final now = DateTime.now().toIso8601String();
-    final defaults = _localOnlyDefaults[table] ?? {};
+    // Solo las columnas legacy que de verdad existen en ESTA base. Una BD
+    // creada desde la v5 ya no tiene meal_plans.title: inyectarlo hacía
+    // fallar con "no such column: title" todas las filas de meal_plans (y,
+    // por la FK, sus meal_plan_items).
+    final defaults = <String, Object>{};
+    for (final entry in (_localOnlyDefaults[table] ?? const {}).entries) {
+      if (await _hasColumn(db, table, entry.key)) {
+        defaults[entry.key] = entry.value;
+      }
+    }
+    var failed = 0;
+    Object? firstError;
     for (final row in rows) {
       final map = Map<String, dynamic>.from(row as Map);
       map['synced_at'] = now;
@@ -463,8 +478,17 @@ class SyncService {
           await db.insert(table, map);
         }
       } catch (e) {
+        failed++;
+        firstError ??= e;
         debugPrint('[SyncService] _downloadTable insert error for $table: $e');
       }
+    }
+
+    // Antes los fallos por fila solo se imprimían y la tabla contaba como
+    // descargada: la restauración decía "correcto" sin haber guardado nada.
+    if (failed > 0) {
+      throw StateError('$failed de ${rows.length} filas de $table no se '
+          'guardaron en local. Primer error: $firstError');
     }
   }
 

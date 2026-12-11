@@ -140,11 +140,15 @@ class ProfileScreen extends ConsumerWidget {
                   ),
                   trailing: const Icon(Icons.chevron_right, size: 18),
                   onTap: () async {
-                    await ref.read(syncServiceProvider).fullDownload();
+                    final ok =
+                        await ref.read(syncServiceProvider).fullDownload();
                     if (context.mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                            content: Text('Datos restaurados correctamente')),
+                        SnackBar(
+                            content: Text(ok
+                                ? 'Datos restaurados correctamente'
+                                : 'La restauración quedó incompleta. '
+                                    'Inténtalo de nuevo.')),
                       );
                     }
                   },
